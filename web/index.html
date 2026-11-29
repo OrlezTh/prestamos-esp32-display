@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Préstamos</title>
+<style>
+  :root {
+    --tinta: #1b2a33;
+    --papel: #f5f7f8;
+    --linea: #d5dde2;
+    --acento: #0f6b63;
+    --vencido: #b3261e;
+    --apagado: #6b7c87;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--papel);
+    color: var(--tinta);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.6rem; margin: 0 0 20px; letter-spacing: -0.01em; }
+  .resumen {
+    display: flex; flex-wrap: wrap; gap: 8px 36px;
+    padding: 0 0 20px; border-bottom: 2px solid var(--tinta);
+  }
+  .resumen div { display: flex; flex-direction: column; }
+  .resumen .valor { font-size: 1.9rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .resumen .etiqueta { font-size: .85rem; color: var(--apagado); }
+  .resumen .alerta .valor { color: var(--vencido); }
+  form {
+    display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 10px;
+    align-items: end; padding: 20px 0; border-bottom: 1px solid var(--linea);
+  }
+  label { display: flex; flex-direction: column; font-size: .85rem; color: var(--apagado); gap: 4px; }
+  input {
+    font: inherit; color: var(--tinta); padding: 8px 10px;
+    border: 1px solid var(--linea); border-radius: 4px; background: #fff; min-width: 0;
+  }
+  button {
+    font: inherit; cursor: pointer; border-radius: 4px; padding: 8px 14px;
+    border: 1px solid var(--acento); background: var(--acento); color: #fff;
+  }
+  button.suave { background: transparent; color: var(--acento); padding: 4px 10px; }
+  button.peligro { border-color: var(--vencido); color: var(--vencido); }
+  :focus-visible { outline: 3px solid #7cc4bb; outline-offset: 2px; }
+  .tabla { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--linea); }
+  th { font-size: .85rem; font-weight: 600; color: var(--apagado); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.acciones { white-space: nowrap; text-align: right; }
+  .estado { font-weight: 600; }
+  .estado.vencido { color: var(--vencido); }
+  .estado.pagado { color: var(--apagado); font-weight: 400; }
+  tr.pagado td:not(.acciones) { color: var(--apagado); }
+  .vacio { padding: 28px 8px; color: var(--apagado); }
+  .error { color: var(--vencido); min-height: 1.5em; margin: 10px 0 0; }
+  @media (max-width: 640px) {
+    form { grid-template-columns: 1fr 1fr; }
+    form label:first-child { grid-column: 1 / -1; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Préstamos</h1>
+
+  <section class="resumen" aria-label="Resumen">
+    <div><span class="valor" id="r-activos">0</span><span class="etiqueta">Activos</span></div>
+    <div><span class="valor" id="r-total">$0</span><span class="etiqueta">Total prestado</span></div>
+    <div id="r-venc-box"><span class="valor" id="r-vencidos">0</span><span class="etiqueta">Vencidos</span></div>
+  </section>
+
+  <form id="form">
+    <label>Cliente <input name="cliente" required maxlength="80" autocomplete="off"></label>
+    <label>Monto <input name="monto" type="number" min="1" step="any" required></label>
+    <label>Vencimiento <input name="vencimiento" type="date" required></label>
+    <button type="submit">Agregar préstamo</button>
+  </form>
+  <p class="error" id="error" role="alert"></p>
+
+  <div class="tabla">
+    <table>
+      <thead>
+        <tr><th>Cliente</th><th class="num">Monto</th><th>Vence</th><th>Estado</th><th></th></tr>
+      </thead>
+      <tbody id="filas"></tbody>
+    </table>
+    <p class="vacio" id="vacio" hidden>Todavía no cargaste préstamos. Completá el formulario para agregar el primero.</p>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const pesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 });
+
+function fecha(iso) {
+  const [a, m, d] = iso.split("-");
+  return `${d}/${m}/${a}`;
+}
+
+async function api(url, opciones) {
+  const r = await fetch(url, opciones);
+  if (!r.ok) {
+    let msg = "No se pudo completar la acción.";
+    try { const j = await r.json(); if (typeof j.detail === "string") msg = j.detail; } catch (_) {}
+    throw new Error(msg);
+  }
+  return r.status === 204 ? null : r.json();
+}
+
+function celda(texto, clase) {
+  const td = document.createElement("td");
+  td.textContent = texto;
+  if (clase) td.className = clase;
+  return td;
+}
+
+function boton(texto, clase, onClick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = texto;
+  b.className = clase;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+async function cargar() {
+  const hoy = new Date().toISOString().slice(0, 10);
+  const [lista, res] = await Promise.all([api("/prestamos"), api("/resumen")]);
+
+  $("r-activos").textContent = res.activos;
+  $("r-total").textContent = pesos.format(res.total);
+  $("r-vencidos").textContent = res.vencidos;
+  $("r-venc-box").className = res.vencidos > 0 ? "alerta" : "";
+
+  const filas = $("filas");
+  filas.replaceChildren();
+  $("vacio").hidden = lista.length > 0;
+
+  for (const p of lista) {
+    const vencido = !p.pagado && p.vencimiento < hoy;
+    const tr = document.createElement("tr");
+    if (p.pagado) tr.className = "pagado";
+
+    tr.append(celda(p.cliente), celda(pesos.format(p.monto), "num"), celda(fecha(p.vencimiento)));
+    tr.append(celda(p.pagado ? "Pagado" : vencido ? "Vencido" : "Pendiente",
+                    "estado" + (p.pagado ? " pagado" : vencido ? " vencido" : "")));
+
+    const acc = document.createElement("td");
+    acc.className = "acciones";
+    if (!p.pagado) acc.append(boton("Marcar pagado", "suave", () => accion(`/prestamos/${p.id}/pagar`, "PATCH")), " ");
+    acc.append(boton("Eliminar", "suave peligro", () => {
+      if (confirm(`¿Eliminar el préstamo de ${p.cliente}?`)) accion(`/prestamos/${p.id}`, "DELETE");
+    }));
+    tr.append(acc);
+    filas.append(tr);
+  }
+}
+
+async function accion(url, metodo) {
+  try {
+    $("error").textContent = "";
+    await api(url, { method: metodo });
+    await cargar();
+  } catch (e) {
+    $("error").textContent = e.message;
+  }
+}
+
+$("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  try {
+    $("error").textContent = "";
+    await api("/prestamos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cliente: f.cliente.value,
+        monto: Number(f.monto.value),
+        vencimiento: f.vencimiento.value,
+      }),
+    });
+    f.reset();
+    f.cliente.focus();
+    await cargar();
+  } catch (e) {
+    $("error").textContent = e.message;
+  }
+});
+
+cargar().catch((e) => { $("error").textContent = "No se pudo conectar con la API. " + e.message; });
+</script>
+</body>
+</html>
